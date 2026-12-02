@@ -749,11 +749,33 @@ def tests():
     got = cf.counterfactual(obs, {"X": 2.0})["Y"]
     assert abs(got - (3.2 + 2 * (2.0 - 0.9))) < 1e-12
     ok("counterfactual (abduction → action → prediction) is exact for additive models")
+    try:
+        SCM().add("X").add("X")
+        raise AssertionError("duplicate SCM node accepted")
+    except ValueError:
+        pass
+    try:
+        SCM().add("X").sample(2, do={"UNKNOWN": 1})
+        raise AssertionError("unknown intervention accepted")
+    except KeyError:
+        pass
+    ok("SCM rejects duplicate nodes and unknown interventions")
     # forecasting coverage
     c1, c5 = coverage_experiment(300, h=1), coverage_experiment(300, h=5, seed=1)
     assert 0.86 < c1 < 0.94 and 0.86 < c5 < 0.94
     ok(f"conformal AR intervals: coverage {c1:.1%} (h=1), {c5:.1%} (h=5) at 90% target, heavy-tailed shocks")
     assert conformal_quantile([1, 2, 3, 4, 5, 6, 7, 8, 9], 0.2) == 8 and conformal_quantile([1, 2], 0.01) == float("inf")
+    for invalid_alpha in (0.0, 1.0, float("nan")):
+        try:
+            conformal_quantile([1.0], invalid_alpha)
+            raise AssertionError("invalid conformal alpha accepted")
+        except ValueError:
+            pass
+    try:
+        ar_forecast([1.0], [0.0, 1.0], h=0)
+        raise AssertionError("zero forecast horizon accepted")
+    except ValueError:
+        pass
     Xc = rng.normal(size=(400, 2)); yc = Xc @ [1, -1] + rng.standard_t(4, 400)
     lo_, hi_ = conformal_regression(lambda Z: Z @ np.array([1.0, -1.0]), Xc[:200], yc[:200], Xc[200:])
     assert 0.85 < np.mean((yc[200:] >= lo_) & (yc[200:] <= hi_)) < 0.96
