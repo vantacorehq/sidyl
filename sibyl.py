@@ -699,8 +699,8 @@ def tests():
     assert np.abs(g - num).max() < 1e-5
     ok(f"autodiff matches finite differences (max err {np.abs(g - num).max():.1e}), 12 ops incl. matmul / indexing / broadcasting")
     def batched_matmul(z):
-        left = T(z[:24].reshape(2, 3, 4))
-        right = T(z[24:].reshape(1, 4, 2))
+        left = z[:24].reshape(2, 3, 4)
+        right = z[24:].reshape(1, 4, 2)
         return (left @ right).sum()
     xb = rng.normal(size=32)
     gb = value_and_grad(batched_matmul, xb)[1]
