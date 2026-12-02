@@ -395,11 +395,22 @@ class SCM:
         self.nodes, self.order = {}, []
 
     def add(self, name, parents=(), f=None, noise=None, additive=True):
+        if not isinstance(name, str) or not name:
+            raise ValueError("node name must be a non-empty string")
+        if name in self.nodes:
+            raise ValueError(f"node {name!r} already exists")
+        parents = (parents,) if isinstance(parents, str) else tuple(parents)
+        if len(set(parents)) != len(parents):
+            raise ValueError("a node cannot list the same parent more than once")
         for p in parents:
             if p not in self.nodes:
                 raise KeyError(f"parent {p!r} must be added before {name!r}")
+        if f is not None and not callable(f):
+            raise TypeError("node function must be callable")
+        if noise is not None and not callable(noise):
+            raise TypeError("noise function must be callable")
         self.nodes[name] = {
-            "parents": list(parents), "f": f or (lambda: 0.0), "additive": additive,
+            "parents": list(parents), "f": f or (lambda *args: 0.0), "additive": additive,
             "noise": noise or (lambda rng, n: rng.standard_normal(n))}
         self.order.append(name)
         return self
@@ -407,7 +418,13 @@ class SCM:
     def sample(self, n, seed=0, do=None):
         """Draw n units. Noise is drawn for every node first, so interventions share
         common random numbers with the observational world."""
-        rng = np.random.default_rng(seed); do = do or {}
+        if not isinstance(n, int) or isinstance(n, bool) or n <= 0:
+            raise ValueError("sample size must be a positive integer")
+        rng = np.random.default_rng(seed)
+        do = {} if do is None else dict(do)
+        unknown = set(do) - set(self.nodes)
+        if unknown:
+            raise KeyError(f"unknown intervention node(s): {sorted(unknown)!r}")
         U = {v: self.nodes[v]["noise"](rng, n) for v in self.order}
         vals = {}
         for v in self.order:
@@ -425,6 +442,12 @@ class SCM:
 
     def counterfactual(self, obs, do):
         """Abduction → action → prediction for one unit. `obs` holds every variable's observed value."""
+        unknown = set(do) - set(self.nodes)
+        if unknown:
+            raise KeyError(f"unknown intervention node(s): {sorted(unknown)!r}")
+        missing = set(self.nodes) - set(obs)
+        if missing:
+            raise KeyError(f"missing observed node(s): {sorted(missing)!r}")
         vals, changed = {}, set(do)
         for v in self.order:
             nd = self.nodes[v]
@@ -526,12 +549,24 @@ def iv_scm():
 # ═════════════════════ FORECASTING WITH CONFORMAL INTERVALS ═════════
 def ar_fit(y, p):
     y = np.asarray(y, float)
+    if not isinstance(p, int) or isinstance(p, bool) or p < 1:
+        raise ValueError("AR order must be a positive integer")
+    if y.ndim != 1 or not np.isfinite(y).all() or len(y) <= p:
+        raise ValueError("y must be a finite 1D series longer than the AR order")
     X = np.column_stack([np.ones(len(y) - p)] + [y[p - k - 1: len(y) - k - 1] for k in range(p)])
     return _ols(X, y[p:])
 
 
 def ar_forecast(y, coefs, h=1):
-    hist = list(np.asarray(y, float)); p = len(coefs) - 1
+    hist = list(np.asarray(y, float))
+    coefs = np.asarray(coefs, float)
+    if not isinstance(h, int) or isinstance(h, bool) or h < 1:
+        raise ValueError("forecast horizon must be a positive integer")
+    if coefs.ndim != 1 or len(coefs) < 1 or not np.isfinite(coefs).all():
+        raise ValueError("coefs must be a finite 1D vector with an intercept")
+    p = len(coefs) - 1
+    if len(hist) < p or not np.isfinite(hist).all():
+        raise ValueError("history must be finite and at least as long as the AR order")
     for _ in range(h):
         hist.append(coefs[0] + sum(coefs[k + 1] * hist[-1 - k] for k in range(p)))
     return np.array(hist[-h:])
@@ -539,15 +574,33 @@ def ar_forecast(y, coefs, h=1):
 
 def conformal_quantile(scores, alpha):
     """Finite-sample split-conformal quantile: ⌈(m+1)(1−α)⌉-th smallest score."""
-    s = np.sort(np.asarray(scores)); m = len(s)
+    s = np.asarray(scores, float)
+    if s.ndim != 1 or not np.isfinite(s).all():
+        raise ValueError("scores must be a finite 1D array")
+    if not np.isfinite(alpha) or not 0 < alpha < 1:
+        raise ValueError("alpha must be between 0 and 1")
+    s = np.sort(s); m = len(s)
     k = math.ceil((m + 1) * (1 - alpha))
-    return float(s[min(k, m) - 1]) if k <= m else float("inf")
+    return float(s[k - 1]) if k <= m else float("inf")
 
 
 def conformal_ar(y, p=2, alpha=0.1, h=1, cal_frac=0.3):
-    """h-step AR forecast with a split-conformal interval.
-    Coverage ≥ 1−α holds for exchangeable calibration errors, with no distributional assumption."""
-    y = np.asarray(y, float); n = len(y); n_tr = int(n * (1 - cal_frac))
+    """h-step AR interval; finite-sample coverage requires exchangeable calibration/test errors.
+    Serial dependence in time series does not automatically satisfy that assumption."""
+    y = np.asarray(y, float)
+    if y.ndim != 1 or not np.isfinite(y).all():
+        raise ValueError("y must be a finite 1D series")
+    if not isinstance(p, int) or isinstance(p, bool) or p < 1:
+        raise ValueError("AR order must be a positive integer")
+    if not isinstance(h, int) or isinstance(h, bool) or h < 1:
+        raise ValueError("forecast horizon must be a positive integer")
+    if not np.isfinite(cal_frac) or not 0 < cal_frac < 1:
+        raise ValueError("cal_frac must be between 0 and 1")
+    if not np.isfinite(alpha) or not 0 < alpha < 1:
+        raise ValueError("alpha must be between 0 and 1")
+    n = len(y); n_tr = int(n * (1 - cal_frac))
+    if n_tr <= p or n - h < n_tr:
+        raise ValueError("series is too short for the requested order, horizon, and calibration fraction")
     c = ar_fit(y[:n_tr], p)
     errs = [abs(y[t + h - 1] - ar_forecast(y[:t], c, h)[-1]) for t in range(n_tr, n - h + 1)]
     q = conformal_quantile(errs, alpha)
