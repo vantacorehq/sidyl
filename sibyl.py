@@ -88,10 +88,19 @@ class T:
         b = _t(b); av, bv = a.v, b.v
 
         def grads(g):
-            if av.ndim == 2 and bv.ndim == 2: return g @ bv.T, av.T @ g
-            if av.ndim == 2 and bv.ndim == 1: return np.outer(g, bv), av.T @ g
-            if av.ndim == 1 and bv.ndim == 2: return bv @ g, np.outer(av, g)
-            return g * bv, g * av
+            if av.ndim == 1 and bv.ndim == 1:
+                return g * bv, g * av
+            if av.ndim == 1:
+                ga = np.matmul(g[..., None, :], np.swapaxes(bv, -1, -2)).squeeze(-2)
+                gb = av[..., :, None] * g[..., None, :]
+            elif bv.ndim == 1:
+                ga = g[..., :, None] * bv
+                gb = np.matmul(np.swapaxes(av, -1, -2), g[..., None]).squeeze(-1)
+            else:
+                ga = np.matmul(g, np.swapaxes(bv, -1, -2))
+                gb = np.matmul(np.swapaxes(av, -1, -2), g)
+            return _ub(ga, av.shape), _ub(gb, bv.shape)
+
         return _mk(av @ bv, (a, b), grads)
 
     def sum(a, axis=None, keepdims=False):
@@ -636,6 +645,18 @@ def tests():
     num = np.array([(value_and_grad(f, x + h)[0] - value_and_grad(f, x - h)[0]) / 2e-6 for h in np.eye(5) * 1e-6])
     assert np.abs(g - num).max() < 1e-5
     ok(f"autodiff matches finite differences (max err {np.abs(g - num).max():.1e}), 12 ops incl. matmul / indexing / broadcasting")
+    def batched_matmul(z):
+        left = T(z[:24].reshape(2, 3, 4))
+        right = T(z[24:].reshape(1, 4, 2))
+        return (left @ right).sum()
+    xb = rng.normal(size=32)
+    gb = value_and_grad(batched_matmul, xb)[1]
+    nb = np.array([
+        (value_and_grad(batched_matmul, xb + h)[0] - value_and_grad(batched_matmul, xb - h)[0]) / 2e-6
+        for h in np.eye(xb.size) * 1e-6
+    ])
+    assert np.abs(gb - nb).max() < 1e-5
+    ok(f"batched matmul gradients match finite differences (max err {np.abs(gb - nb).max():.1e})")
     # HMC vs analytic conjugate posterior
     n = 200; Xr = np.c_[np.ones(n), rng.normal(size=n) * 2 + 3, rng.normal(size=n)]
     yr = Xr @ np.array([1.0, 0.5, -2.0]) + rng.normal(size=n); tau = 10.0
