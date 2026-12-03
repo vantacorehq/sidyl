@@ -218,19 +218,32 @@ class Params:
 
 # ═══════════════════════ MCMC / VARIATIONAL ═════════════════════════
 def rhat(draws):
-    """Split-R̂.  draws: (chains, n, dim)."""
+    """Split-R̂. draws must have shape (chains>=2, draws>=4, parameters)."""
+    draws = np.asarray(draws, dtype=float)
+    if draws.ndim != 3 or draws.shape[0] < 2 or draws.shape[1] < 4 or draws.shape[2] < 1:
+        raise ValueError("draws must have shape (at least 2 chains, at least 4 draws, at least 1 parameter)")
+    if not np.all(np.isfinite(draws)):
+        raise ValueError("draws must contain only finite values")
     c, n, d = draws.shape
     h = n // 2
     x = np.concatenate([draws[:, :h], draws[:, h:2 * h]], axis=0)  # (2c, h, d)
-    m = x.shape[0]
     W = x.var(axis=1, ddof=1).mean(axis=0)
     B = h * x.mean(axis=1).var(axis=0, ddof=1)
     vp = (h - 1) / h * W + B / h
-    return np.sqrt(vp / np.maximum(W, 1e-300))
+    result = np.empty(d, dtype=float)
+    moving = W > 0
+    result[moving] = np.sqrt(np.maximum(vp[moving], 0.0) / W[moving])
+    result[~moving] = np.where(B[~moving] == 0.0, 1.0, np.inf)
+    return result
 
 
 def ess(draws):
-    """Bulk effective sample size (Geyer initial monotone sequence).  draws: (chains, n, dim)."""
+    """Bulk effective sample size (Geyer initial monotone sequence). draws: (chains, n, dim)."""
+    draws = np.asarray(draws, dtype=float)
+    if draws.ndim != 3 or draws.shape[0] < 1 or draws.shape[1] < 2 or draws.shape[2] < 1:
+        raise ValueError("draws must have shape (at least 1 chain, at least 2 draws, at least 1 parameter)")
+    if not np.all(np.isfinite(draws)):
+        raise ValueError("draws must contain only finite values")
     m, n, d = draws.shape
     out = np.zeros(d)
     for k in range(d):
@@ -241,6 +254,11 @@ def ess(draws):
         W = xc.var(axis=1, ddof=1).mean()
         B = n * xm.var(ddof=1) if m > 1 else 0.0
         vp = (n - 1) / n * W + B / n
+        # A constant chain has no estimable autocorrelation. Do not turn a
+        # zero-variance denominator into a misleadingly enormous ESS.
+        if W <= 0.0 or vp <= 0.0:
+            out[k] = 0.0
+            continue
         rho = 1 - (W - ac.mean(axis=0)) / vp
         s, prev = 0.0, np.inf
         for i in range(n // 2):
@@ -683,6 +701,19 @@ def demo(out=print):
 
 # ═══════════════════════════ TESTS / BENCH ══════════════════════════
 def tests():
+    constant = np.ones((4, 20, 2))
+    assert np.array_equal(rhat(constant), np.ones(2))
+    assert np.array_equal(ess(constant), np.zeros(2))
+    split_constants = constant.copy()
+    split_constants[1:] *= 2.0
+    assert np.all(np.isinf(rhat(split_constants)))
+    for invalid in (np.ones((1, 20, 1)), np.ones((4, 3, 1)), np.ones((4, 20))):
+        try:
+            rhat(invalid)
+            raise AssertionError("rhat accepted an invalid draw shape")
+        except ValueError:
+            pass
+
     ok = lambda s: print(f"  ✔ {s}")
     rng = np.random.default_rng(0)
     # autodiff vs finite differences
