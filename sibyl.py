@@ -728,14 +728,17 @@ def tests():
         except ValueError:
             pass
 
-    for kwargs in (
+    for overrides in (
         {"n_draws": 3}, {"n_chains": 1}, {"n_warmup": -1},
         {"target_accept": 1.0}, {"target_accept": float("nan")},
         {"traj": 0.0}, {"x0": np.ones((2, 2))},
     ):
+        options = {"n_draws": 4, "n_warmup": 0}
+        options.update(overrides)
+        initial = options.pop("x0", np.zeros(2))
         try:
-            hmc(lambda z: -(z * z).sum(), np.zeros(2), n_draws=4, n_warmup=0, **kwargs)
-            raise AssertionError(f"HMC accepted invalid options: {kwargs}")
+            hmc(lambda z: -(z * z).sum(), initial, **options)
+            raise AssertionError(f"HMC accepted invalid options: {overrides}")
         except ValueError:
             pass
 
