@@ -295,8 +295,22 @@ class Fit:
 
 
 def hmc(logp, x0, n_draws=1000, n_warmup=1000, n_chains=4, seed=0, target_accept=0.8, traj=2.0):
-    """Hamiltonian Monte Carlo.  logp: callable(T) -> scalar T (log posterior, up to a constant)."""
-    x0 = np.asarray(x0, float); dim = x0.size
+    """Hamiltonian Monte Carlo. logp: callable(T) -> scalar T."""
+    if not callable(logp):
+        raise TypeError("logp must be callable")
+    for name, value, minimum in (("n_draws", n_draws, 4), ("n_chains", n_chains, 2)):
+        if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
+            raise ValueError(f"{name} must be an integer >= {minimum}")
+    if not isinstance(n_warmup, int) or isinstance(n_warmup, bool) or n_warmup < 0:
+        raise ValueError("n_warmup must be a non-negative integer")
+    if isinstance(target_accept, bool) or not isinstance(target_accept, (int, float)) or not math.isfinite(target_accept) or not 0.0 < target_accept < 1.0:
+        raise ValueError("target_accept must be finite and strictly between 0 and 1")
+    if isinstance(traj, bool) or not isinstance(traj, (int, float)) or not math.isfinite(traj) or traj <= 0:
+        raise ValueError("traj must be finite and positive")
+    x0 = np.asarray(x0, float)
+    if x0.ndim != 1 or x0.size == 0 or not np.all(np.isfinite(x0)):
+        raise ValueError("x0 must be a non-empty finite one-dimensional vector")
+    dim = x0.size
     rng = np.random.default_rng(seed)
     counter = [0]
 
@@ -711,6 +725,17 @@ def tests():
         try:
             rhat(invalid)
             raise AssertionError("rhat accepted an invalid draw shape")
+        except ValueError:
+            pass
+
+    for kwargs in (
+        {"n_draws": 3}, {"n_chains": 1}, {"n_warmup": -1},
+        {"target_accept": 1.0}, {"target_accept": float("nan")},
+        {"traj": 0.0}, {"x0": np.ones((2, 2))},
+    ):
+        try:
+            hmc(lambda z: -(z * z).sum(), np.zeros(2), n_draws=4, n_warmup=0, **kwargs)
+            raise AssertionError(f"HMC accepted invalid options: {kwargs}")
         except ValueError:
             pass
 
