@@ -396,7 +396,17 @@ def hmc(logp, x0, n_draws=1000, n_warmup=1000, n_chains=4, seed=0, target_accept
 
 def advi(logp, x0, steps=3000, mc=4, lr=0.05, seed=0):
     """Mean-field Gaussian variational inference (reparameterisation trick + Adam)."""
-    x0 = np.asarray(x0, float); d = x0.size
+    if not callable(logp):
+        raise TypeError("logp must be callable")
+    for name, value in (("steps", steps), ("mc", mc)):
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            raise ValueError(f"{name} must be a positive integer")
+    if isinstance(lr, bool) or not isinstance(lr, (int, float)) or not math.isfinite(lr) or lr <= 0:
+        raise ValueError("lr must be finite and positive")
+    x0 = np.asarray(x0, float)
+    if x0.ndim != 1 or x0.size == 0 or not np.all(np.isfinite(x0)):
+        raise ValueError("x0 must be a non-empty finite one-dimensional vector")
+    d = x0.size
     rng = np.random.default_rng(seed)
     phi = np.concatenate([x0, np.full(d, -1.0)])
     m, v = np.zeros(2 * d), np.zeros(2 * d)
@@ -739,6 +749,19 @@ def tests():
         try:
             hmc(lambda z: -(z * z).sum(), initial, **options)
             raise AssertionError(f"HMC accepted invalid options: {overrides}")
+        except ValueError:
+            pass
+
+    for overrides in (
+        {"steps": 0}, {"mc": 0}, {"lr": 0.0},
+        {"lr": float("nan")}, {"x0": np.ones((2, 2))},
+    ):
+        options = {"steps": 1, "mc": 1}
+        options.update(overrides)
+        initial = options.pop("x0", np.zeros(2))
+        try:
+            advi(lambda z: -(z * z).sum(), initial, **options)
+            raise AssertionError(f"ADVI accepted invalid options: {overrides}")
         except ValueError:
             pass
 
